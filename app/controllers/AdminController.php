@@ -309,6 +309,55 @@ class AdminController {
         json_response(['success' => true, 'message' => 'Transaction added' . ($adjust ? ' and wallet updated.' : ' (record only).')]);
     }
 
+    // ── Undo a transaction that was added by mistake via "Add Transaction" ──
+    // Deletes the record and, if it had moved the wallet, puts the wallet back exactly
+    // as it was. Only manual entries can be undone; real deposits, investments and
+    // payouts created by the system are never touched here.
+    public static function undoTransaction(): void {
+        AuthMiddleware::admin();
+        AuthMiddleware::verifyCsrf();
+        $adminId = current_admin_id();
+        $uid     = (int) ($_GET['id'] ?? 0);
+        $txId    = (int) input('tx_id', 0);
+
+        $user = DB::fetch("SELECT * FROM users WHERE id=?", [$uid]);
+        $tx   = DB::fetch("SELECT * FROM transactions WHERE id=? AND user_id=?", [$txId, $uid]);
+        if (!$user || !$tx) json_response(['success' => false, 'error' => 'Transaction not found.']);
+        if (($tx['admin_note'] ?? '') !== 'Manually added by admin' || !empty($tx['holding_id'])) {
+            json_response(['success' => false, 'error' => 'Only transactions added manually with "Add Transaction" can be undone.']);
+        }
+
+        // How much this entry moved the wallet (0 for a "record only" entry).
+        $delta = round((float) $tx['balance_after'] - (float) $tx['balance_before'], 2);
+
+        DB::beginTransaction();
+        try {
+            $wallet = (float) DB::fetch("SELECT wallet_balance FROM users WHERE id=? FOR UPDATE", [$uid])['wallet_balance'];
+            if ($delta != 0.0) {
+                $newBal = round($wallet - $delta, 2);
+                if ($newBal < 0) {
+                    DB::rollback();
+                    json_response(['success' => false, 'error' => 'Cannot undo: reversing it would put the wallet below zero because the investor has already used that money.']);
+                }
+                DB::execute("UPDATE users SET wallet_balance=? WHERE id=?", [$newBal, $uid]);
+            }
+            DB::execute("DELETE FROM transactions WHERE id=? AND user_id=?", [$txId, $uid]);
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollback();
+            error_log('Undo transaction error: ' . $e->getMessage());
+            json_response(['success' => false, 'error' => 'Could not undo the transaction. Nothing was changed.']);
+        }
+
+        audit_log(
+            $adminId, 'transaction_undone',
+            "Undid {$tx['type']} of " . fmt_currency((float) $tx['amount']) . " ({$tx['reference']}) for user #{$uid}" . ($delta != 0.0 ? ' — wallet reversed' : ' — record only'),
+            'high', 'user', $uid, trim($user['first_name'] . ' ' . $user['last_name']),
+            ['reference' => $tx['reference'], 'type' => $tx['type'], 'amount' => $tx['amount'], 'status' => $tx['status'], 'description' => $tx['description'], 'wallet_change' => $delta, 'created_at' => $tx['created_at']]
+        );
+        json_response(['success' => true, 'message' => $delta != 0.0 ? 'Transaction undone and the wallet was reversed.' : 'Transaction removed (it was a record only, so the wallet is unchanged).']);
+    }
+
     // ── Generate a full investment transaction history ─────────
     // Preview when commit != 1; writes everything when commit == 1.
     public static function generateHistory(): void {

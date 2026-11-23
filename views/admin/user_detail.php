@@ -70,14 +70,17 @@
       <div id="tab-transactions" style="display:none">
         <div class="tbl-overflow">
           <table class="data-table">
-            <thead><tr><th>Description</th><th>Ref</th><th>Amount</th><th>Date</th><th>Status</th></tr></thead>
+            <thead><tr><th>Description</th><th>Ref</th><th>Amount</th><th>Date</th><th>Status</th><th></th></tr></thead>
             <tbody>
             <?php foreach ($transactions as $tx):
               $credit = in_array($tx['type'],['return','deposit','referral_commission','adjustment']);
+              // Entries added by hand can be undone; system-created ones never can.
+              $undoable = ($tx['admin_note'] ?? '') === 'Manually added by admin' && empty($tx['holding_id']);
+              $walletMove = round((float)$tx['balance_after'] - (float)$tx['balance_before'], 2);
             ?>
-              <tr><td style="font-weight:500"><?= htmlspecialchars($tx['description']??ucfirst($tx['type'])) ?></td><td style="font-family:monospace;font-size:11.5px;color:var(--text3)"><?= htmlspecialchars($tx['reference']) ?></td><td style="font-weight:700;color:<?= $credit?'var(--green)':'var(--text)' ?>"><?= $credit?'+':'-' ?><?= fmt_currency((float)$tx['amount']) ?></td><td style="font-size:12px;color:var(--text3)"><?= fmt_date($tx['created_at']) ?></td><td><?= badge($tx['status']) ?></td></tr>
+              <tr><td style="font-weight:500"><?= htmlspecialchars($tx['description']??ucfirst($tx['type'])) ?></td><td style="font-family:monospace;font-size:11.5px;color:var(--text3)"><?= htmlspecialchars($tx['reference']) ?></td><td style="font-weight:700;color:<?= $credit?'var(--green)':'var(--text)' ?>"><?= $credit?'+':'-' ?><?= fmt_currency((float)$tx['amount']) ?></td><td style="font-size:12px;color:var(--text3)"><?= fmt_date($tx['created_at']) ?></td><td><?= badge($tx['status']) ?></td><td style="text-align:right;white-space:nowrap"><?php if ($undoable): ?><button type="button" class="btn btn-sm" style="background:var(--red-bg);color:var(--red);border:1px solid var(--red-b)" data-tx="<?= (int)$tx['id'] ?>" data-ref="<?= htmlspecialchars($tx['reference']) ?>" data-move="<?= $walletMove ?>" onclick="undoTxn(this)" title="Remove this transaction<?= $walletMove != 0 ? ' and reverse its wallet change' : '' ?>">Undo</button><?php endif; ?></td></tr>
             <?php endforeach; ?>
-            <?php if (empty($transactions)): ?><tr><td colspan="5" style="text-align:center;color:var(--text3);padding:2rem">No transactions.</td></tr><?php endif; ?>
+            <?php if (empty($transactions)): ?><tr><td colspan="6" style="text-align:center;color:var(--text3);padding:2rem">No transactions.</td></tr><?php endif; ?>
             </tbody>
           </table>
         </div>
@@ -535,6 +538,20 @@ async function ghCommit(){
   } else {
     document.getElementById('gh-result').innerHTML='<div class="alert alert-err">'+(d.error||'Failed.')+'</div>';
   }
+}
+// Undo a transaction that was added by hand (removes it; reverses the wallet if it moved money)
+async function undoTxn(btn){
+  const move = parseFloat(btn.dataset.move) || 0;
+  const sym  = <?= json_encode(platform_setting('platform_symbol','$')) ?>;
+  const msg  = move !== 0
+    ? 'Undo transaction ' + btn.dataset.ref + '?\n\nThis removes it and reverses its effect on the wallet (' + (move > 0 ? '-' : '+') + sym + Math.abs(move).toFixed(2) + ').'
+    : 'Undo transaction ' + btn.dataset.ref + '?\n\nIt was a record only, so the wallet balance will not change.';
+  if(!confirm(msg)) return;
+  setLoading(btn, true, 'Undoing…');
+  const fd = new FormData(); fd.set('tx_id', btn.dataset.tx);
+  const d = await post('/admin/users/<?= $user['id'] ?>/transaction/undo', fd, true);
+  setLoading(btn, false);
+  if(d.success){ location.reload(); } else { alert(d.error || 'Could not undo the transaction.'); }
 }
 async function ghUndo(batch){
   if(!confirm('Remove all transactions from this batch and reverse any wallet change?')) return;
