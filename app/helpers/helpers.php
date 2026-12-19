@@ -700,6 +700,138 @@ function create_notification(int $userId, string $type, string $title, string $m
     );
 }
 
+// ── Referral commissions (multi-level) ───────────────────────
+//
+// Level 1 = the person who referred the investor (rate snapshotted on the referral
+// row at signup, so Partner rates keep working). Levels 2+ = the people above them.
+// Extra levels are OFF unless an admin raises "Referral levels" in Settings, so the
+// default behaviour is the original direct-only commission. Commissions are credited
+// by the platform; nothing is deducted from the investor.
+
+/** The most levels an admin can enable. (A function, not a constant: this file exits early if already loaded.) */
+function referral_max_levels(): int {
+    return 5;
+}
+
+/** How many levels are paid right now (1 = direct referrals only). */
+function referral_levels(): int {
+    return max(1, min(referral_max_levels(), (int) platform_setting('referral_levels', '1')));
+}
+
+/** Commission rate (%) for a level; level 1 is the global/partner rate, 2+ come from settings. */
+function referral_level_rate(int $level): float {
+    if ($level <= 1) return (float) platform_setting('referral_commission', '5');
+    return max(0.0, min(100.0, (float) platform_setting('referral_rate_l' . $level, '0')));
+}
+
+/**
+ * The people above a user, nearest first: [['level' => 1, 'user_id' => 12], ['level' => 2, ...]].
+ * Stops at $maxLevels, at the top of the chain, or if a loop is ever found.
+ */
+function referral_chain(int $userId, int $maxLevels): array {
+    $chain = []; $seen = [$userId => true]; $current = $userId;
+    for ($level = 1; $level <= $maxLevels; $level++) {
+        $row = DB::fetch("SELECT referred_by FROM users WHERE id=?", [$current]);
+        $parent = (int) ($row['referred_by'] ?? 0);
+        if ($parent <= 0 || isset($seen[$parent])) break;
+        $chain[] = ['level' => $level, 'user_id' => $parent];
+        $seen[$parent] = true;
+        $current = $parent;
+    }
+    return $chain;
+}
+
+/**
+ * At signup: record the referrals for levels 2+ so the upline can see their network.
+ * (Level 1 is inserted by the registration code itself.) Does nothing when only one
+ * level is enabled.
+ */
+function referral_register_chain(int $newUserId): void {
+    $levels = referral_levels();
+    if ($levels < 2) return;
+    foreach (referral_chain($newUserId, $levels) as $c) {
+        if ($c['level'] < 2) continue;
+        DB::query(
+            "INSERT IGNORE INTO referrals (referrer_id, referred_id, level, commission_rate) VALUES (?,?,?,?)",
+            [$c['user_id'], $newUserId, $c['level'], referral_level_rate($c['level'])]
+        );
+    }
+}
+
+/**
+ * Pay referral commission for an investment of $amount by $investorId, up the chain.
+ * MUST be called inside the caller's DB transaction. Returns what was paid so the caller
+ * can send notifications after the commit: [['referrer_id','level','amount'], ...].
+ */
+function pay_referral_commissions(int $investorId, float $amount, ?int $adminId = null): array {
+    $paid = [];
+    if ($amount <= 0) return $paid;
+
+    foreach (referral_chain($investorId, referral_levels()) as $c) {
+        $level = $c['level']; $referrerId = $c['user_id'];
+
+        // The referral row for this pair (created at signup; created here if it is missing,
+        // e.g. when an admin raises the level count after people have already joined).
+        $ref = DB::fetch("SELECT * FROM referrals WHERE referrer_id=? AND referred_id=?", [$referrerId, $investorId]);
+        if (!$ref) {
+            DB::query("INSERT INTO referrals (referrer_id, referred_id, level, commission_rate) VALUES (?,?,?,?)",
+                      [$referrerId, $investorId, $level, referral_level_rate($level)]);
+            $ref = DB::fetch("SELECT * FROM referrals WHERE referrer_id=? AND referred_id=?", [$referrerId, $investorId]);
+        }
+
+        if ($level === 1) {
+            $rate = (float) ($ref['commission_rate'] ?? 0);          // snapshot (Partner rate)
+            if ($rate <= 0) $rate = referral_level_rate(1);
+        } else {
+            $rate = referral_level_rate($level);                      // current level setting
+        }
+        $commission = round($amount * $rate / 100, 2);
+        if ($commission <= 0) continue;
+
+        // Lock the referrer's wallet row so concurrent payouts can't overwrite each other.
+        $bal = DB::fetch("SELECT wallet_balance FROM users WHERE id=? FOR UPDATE", [$referrerId]);
+        if (!$bal) continue;
+        $before = (float) $bal['wallet_balance'];
+        $after  = round($before + $commission, 2);
+        DB::execute("UPDATE users SET wallet_balance=? WHERE id=?", [$after, $referrerId]);
+
+        $desc = $level === 1
+            ? 'Referral commission for investor #' . $investorId
+            : "Level {$level} referral commission (investor #{$investorId})";
+        DB::query(
+            "INSERT INTO transactions (user_id,type,amount,balance_before,balance_after,status,reference,description,processed_by,processed_at)
+             VALUES (?,'referral_commission',?,?,?,'completed',?,?,?,?)",
+            [$referrerId, $commission, $before, $after, generate_reference('COM'), $desc, $adminId, $adminId ? date('Y-m-d H:i:s') : null]
+        );
+        DB::execute(
+            "UPDATE referrals SET commission_amount = commission_amount + ?, commission_rate=?, status='commission_paid' WHERE id=?",
+            [$commission, $rate, $ref['id']]
+        );
+        $paid[] = ['referrer_id' => $referrerId, 'level' => $level, 'amount' => $commission];
+    }
+    return $paid;
+}
+
+/** After the DB commit: in-app notification (all levels) + email (direct referrer only). */
+function notify_referral_commissions(array $paid, int $investorId): void {
+    if (!$paid) return;
+    $investor = DB::fetch("SELECT * FROM users WHERE id=?", [$investorId]);
+    foreach ($paid as $p) {
+        try {
+            $msg = $p['level'] === 1
+                ? fmt_currency($p['amount']) . ' commission credited for your referral.'
+                : fmt_currency($p['amount']) . ' level ' . $p['level'] . ' commission credited from your referral network.';
+            create_notification($p['referrer_id'], 'referral', 'Referral Commission Received', $msg);
+            // Only the direct referrer gets the email, which names the investor; indirect
+            // levels get the in-app notice only so other members' names aren't shared.
+            if ($p['level'] === 1 && $investor) {
+                $referrer = DB::fetch("SELECT * FROM users WHERE id=?", [$p['referrer_id']]);
+                if ($referrer) Mailer::sendReferralCommission($referrer, $investor, $p['amount']);
+            }
+        } catch (\Throwable $e) { error_log('Referral notify error: ' . $e->getMessage()); }
+    }
+}
+
 // ── Audit log ────────────────────────────────────────────────
 
 function audit_log(

@@ -154,6 +154,8 @@ class AuthController {
                         ? (float)$referrer['agent_commission']
                         : (float)platform_setting('referral_commission', '5');
                 DB::query("INSERT INTO referrals (referrer_id, referred_id, commission_rate) VALUES (?,?,?)", [$referredBy, $userId, $rate]);
+                // Multi-level: also link the people above the referrer (no-op unless enabled in Settings)
+                referral_register_chain($userId);
                 // Notify referrer by email (non-blocking)
                 $newUser  = ['first_name' => $firstName, 'last_name' => $lastName, 'email' => $email];
                 try { Mailer::sendReferralSignup($referrer, $newUser); } catch (Throwable $e) {}

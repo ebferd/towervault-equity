@@ -404,32 +404,11 @@ class InvestorController {
                      VALUES (?,?,?,?,?,'completed','wallet',?,?)",
                     [$uid, 'investment', $amount, $balBefore, $balBefore - $amount, $ref, 'Investment: ' . $investment['name']]
                 );
-                // Referral commission on wallet-paid investments
-                $referral = DB::fetch(
-                    "SELECT r.*, u2.wallet_balance AS ref_bal FROM referrals r JOIN users u2 ON u2.id=r.referrer_id WHERE r.referred_id=?",
-                    [$uid]
-                );
-                if ($referral) {
-                    $commRate   = (float) platform_setting('referral_commission', '5');
-                    $commission = round($amount * $commRate / 100, 2);
-                    if ($commission > 0) {
-                        $commRef = generate_reference('COM');
-                        $rBefore = (float)$referral['ref_bal'];
-                        $rAfter  = $rBefore + $commission;
-                        DB::execute("UPDATE users SET wallet_balance=? WHERE id=?", [$rAfter, $referral['referrer_id']]);
-                        DB::query(
-                            "INSERT INTO transactions (user_id,type,amount,balance_before,balance_after,status,reference,description)
-                             VALUES (?,'referral_commission',?,?,?,'completed',?,?)",
-                            [$referral['referrer_id'], $commission, $rBefore, $rAfter, $commRef, 'Referral commission for investor #' . $uid]
-                        );
-                        DB::execute("UPDATE referrals SET commission_amount = commission_amount + ?, status='commission_paid' WHERE id=?", [$commission, $referral['id']]);
-                        create_notification($referral['referrer_id'], 'referral', 'Referral Commission Received', fmt_currency($commission) . ' commission credited for your referral.');
-                        $referrer = DB::fetch("SELECT * FROM users WHERE id=?", [$referral['referrer_id']]);
-                        try { Mailer::sendReferralCommission($referrer, $user, $commission); } catch (\Throwable $e) {}
-                    }
-                }
+                // Referral commission on wallet-paid investments (all enabled levels)
+                $commissionsPaid = pay_referral_commissions($uid, (float) $amount);
 
                 DB::commit();
+                notify_referral_commissions($commissionsPaid, $uid);
                 create_notification($uid, 'investment', 'Investment Activated', 'Your investment of ' . fmt_currency($amount) . ' in ' . $investment['name'] . ' is now active.');
                 json_response(['success' => true, 'wallet_paid' => true, 'redirect' => '/investor/portfolio']);
             } catch (Exception $e) {
@@ -1676,25 +1655,30 @@ JS;
         $uid       = current_user_id();
         $user      = DB::fetch("SELECT * FROM users WHERE id=?", [$uid]);
         $referrals = DB::fetchAll(
-            "SELECT r.*, CONCAT(u.first_name,' ',u.last_name) AS referred_name, u.email AS referred_email, u.country AS referred_country, u.created_at AS joined,
+            "SELECT r.*, CONCAT(u.first_name,' ',u.last_name) AS referred_name, u.first_name AS referred_first, u.last_name AS referred_last,
+             u.email AS referred_email, u.country AS referred_country, u.created_at AS joined,
              r.commission_amount,
              (SELECT COALESCE(SUM(ih.amount),0) FROM investment_holdings ih WHERE ih.user_id=r.referred_id AND ih.status='active') AS invested_amount
-             FROM referrals r JOIN users u ON u.id=r.referred_id WHERE r.referrer_id=? ORDER BY r.created_at DESC",
-            [$uid]
+             FROM referrals r JOIN users u ON u.id=r.referred_id WHERE r.referrer_id=? AND r.level <= ? ORDER BY r.level ASC, r.created_at DESC",
+            [$uid, referral_levels()]   // only levels that are currently enabled
         );
         $commissions = DB::fetchAll(
-            "SELECT t.*, r.commission_amount FROM transactions t
-             LEFT JOIN referrals r ON r.referrer_id=? AND t.description LIKE CONCAT('%',CONCAT(r.referred_id,'%'))
-             WHERE t.user_id=? AND t.type='referral_commission' ORDER BY t.created_at DESC",
-            [$uid, $uid]
+            "SELECT t.* FROM transactions t WHERE t.user_id=? AND t.type='referral_commission' ORDER BY t.created_at DESC",
+            [$uid]
         );
+        $direct = array_filter($referrals, fn($r) => (int)$r['level'] === 1);
         $stats = [
-            'total'      => count($referrals),
+            'total'      => count($direct),
+            'network'    => count($referrals) - count($direct),
             'invested'   => count(array_filter($referrals, fn($r) => $r['status'] !== 'registered')),
             'total_comm' => array_sum(array_column($referrals, 'commission_amount')),
             'pending'    => array_sum(array_column(array_filter($referrals, fn($r) => !$r['paid_at']), 'commission_amount')),
         ];
-        view('investor.referrals', compact('user','referrals','commissions','stats') + ['title'=>'Referrals']);
+        // Level rates to explain on the page (only when more than one level is enabled)
+        $levelCount = referral_levels();
+        $levelRates = [];
+        for ($l = 2; $l <= $levelCount; $l++) $levelRates[$l] = referral_level_rate($l);
+        view('investor.referrals', compact('user','referrals','commissions','stats','levelCount','levelRates') + ['title'=>'Referrals']);
     }
 
     // ── Certificates ───────────────────────────────────────────

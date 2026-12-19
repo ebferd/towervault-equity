@@ -61,6 +61,11 @@ INSERT INTO `platform_settings` (`setting_key`, `setting_value`, `setting_group`
 ('wire_swift',            'CITIUS33',                                       'payments'),
 ('wire_bank_country',     'United States',                                  'payments'),
 ('referral_commission',   '5',                                              'referrals'),
+('referral_levels',       '1',                                              'referrals'),
+('referral_rate_l2',      '2',                                              'referrals'),
+('referral_rate_l3',      '1',                                              'referrals'),
+('referral_rate_l4',      '0.5',                                            'referrals'),
+('referral_rate_l5',      '0.5',                                            'referrals'),
 ('deposit_timeout',       '1800',                                           'payments'),
 ('smtp_host',             'smtp.nexvest.com',                               'email'),
 ('smtp_port',             '587',                                            'email'),
@@ -501,6 +506,7 @@ CREATE TABLE `referrals` (
   `id`                INT UNSIGNED    NOT NULL AUTO_INCREMENT,
   `referrer_id`       INT UNSIGNED    NOT NULL,
   `referred_id`       INT UNSIGNED    NOT NULL,
+  `level`             TINYINT UNSIGNED NOT NULL DEFAULT 1,
   `commission_rate`   DECIMAL(5,2)    NOT NULL,
   `commission_amount` DECIMAL(15,2)   NOT NULL DEFAULT '0.00',
   `status`            ENUM('registered','invested','commission_paid') NOT NULL DEFAULT 'registered',
@@ -512,6 +518,7 @@ CREATE TABLE `referrals` (
   UNIQUE KEY `uq_referral_pair` (`referrer_id`,`referred_id`),
   KEY `idx_ref_referrer` (`referrer_id`),
   KEY `idx_ref_referred` (`referred_id`),
+  KEY `idx_ref_level` (`referrer_id`, `level`),
   CONSTRAINT `fk_ref_referrer` FOREIGN KEY (`referrer_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_ref_referred` FOREIGN KEY (`referred_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -101,11 +101,12 @@
           <div style="padding:.5rem 1.25rem .25rem;font-size:12px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.07em">Investors referred by this user</div>
           <div class="tbl-overflow">
             <table class="data-table">
-              <thead><tr><th>Investor</th><th>Email</th><th>Joined</th><th>Commission Earned</th><th>Status</th></tr></thead>
+              <thead><tr><th>Investor</th><th>Level</th><th>Email</th><th>Joined</th><th>Commission Earned</th><th>Status</th></tr></thead>
               <tbody>
               <?php foreach ($referralAsReferrer as $r): ?>
                 <tr>
                   <td style="font-weight:500"><?= htmlspecialchars($r['inv_first'].' '.$r['inv_last']) ?></td>
+                  <td style="font-size:12px"><?= (int)$r['level'] === 1 ? 'Direct' : 'Level ' . (int)$r['level'] ?></td>
                   <td style="font-size:12px;color:var(--text3)"><?= htmlspecialchars($r['inv_email']) ?></td>
                   <td style="font-size:12px;color:var(--text3)"><?= fmt_date($r['created_at']) ?></td>
                   <td style="font-weight:600;color:var(--green)"><?= fmt_currency((float)$r['commission_amount']) ?></td>

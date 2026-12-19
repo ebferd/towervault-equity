@@ -103,11 +103,11 @@ class AdminController {
         // Referral & commission data
         $referralAsReferred = DB::fetch(
             "SELECT r.*, u.first_name AS ref_first, u.last_name AS ref_last, u.email AS ref_email
-             FROM referrals r JOIN users u ON u.id=r.referrer_id WHERE r.referred_id=?", [$id]
+             FROM referrals r JOIN users u ON u.id=r.referrer_id WHERE r.referred_id=? AND r.level=1", [$id]
         );
         $referralAsReferrer = DB::fetchAll(
             "SELECT r.*, u.first_name AS inv_first, u.last_name AS inv_last, u.email AS inv_email
-             FROM referrals r JOIN users u ON u.id=r.referred_id WHERE r.referrer_id=? ORDER BY r.created_at DESC", [$id]
+             FROM referrals r JOIN users u ON u.id=r.referred_id WHERE r.referrer_id=? ORDER BY r.level ASC, r.created_at DESC", [$id]
         );
         $commissionTx = DB::fetchAll(
             "SELECT * FROM transactions WHERE user_id=? AND type='referral_commission' ORDER BY created_at DESC", [$id]
@@ -974,46 +974,15 @@ class AdminController {
                 );
 
                 // Referral commission — paid on every investment by a referred user
-                $referral = DB::fetch(
-                    "SELECT r.*, u2.wallet_balance AS ref_bal FROM referrals r
-                     JOIN users u2 ON u2.id=r.referrer_id
-                     WHERE r.referred_id=?",
-                    [$invoice['user_id']]
-                );
-                if ($referral) {
-                    // Use the rate captured on the referral at signup (Partner rate for
-                    // Partner referrals), falling back to the global rate for old rows.
-                    $commRate   = (float) ($referral['commission_rate'] ?? platform_setting('referral_commission', '5'));
-                    if ($commRate <= 0) $commRate = (float) platform_setting('referral_commission', '5');
-                    $commission = round((float)$invoice['amount'] * $commRate / 100, 2);
-                    if ($commission > 0) {
-                        $commRef = generate_reference('COM');
-                        $rBefore = (float)$referral['ref_bal'];
-                        $rAfter  = $rBefore + $commission;
-                        DB::execute("UPDATE users SET wallet_balance=? WHERE id=?", [$rAfter, $referral['referrer_id']]);
-                        DB::query(
-                            "INSERT INTO transactions (user_id,type,amount,balance_before,balance_after,status,reference,description,processed_by,processed_at)
-                             VALUES (?,'referral_commission',?,?,?,'completed',?,?,?,NOW())",
-                            [$referral['referrer_id'], $commission, $rBefore, $rAfter, $commRef,
-                             'Referral commission for investor #' . $invoice['user_id'], $adminId]
-                        );
-                        DB::execute(
-                            "UPDATE referrals SET commission_amount = commission_amount + ?, status='commission_paid' WHERE id=?",
-                            [$commission, $referral['id']]
-                        );
-                        create_notification($referral['referrer_id'], 'referral', 'Referral Commission Received',
-                            fmt_currency($commission) . ' commission credited for your referral.');
-                        $referrer = DB::fetch("SELECT * FROM users WHERE id=?", [$referral['referrer_id']]);
-                        $referred = DB::fetch("SELECT * FROM users WHERE id=?", [$invoice['user_id']]);
-                        try { Mailer::sendReferralCommission($referrer, $referred, $commission); } catch (\Throwable $e) {}
-                    }
-                }
+                // (direct referrer, plus higher levels when enabled in Settings)
+                $commissionsPaid = pay_referral_commissions((int) $invoice['user_id'], (float) $invoice['amount'], $adminId);
 
                 DB::execute(
                     "UPDATE deposit_invoices SET status='paid', confirmed_at=NOW(), reviewed_by=?, reviewed_at=NOW(), admin_note=? WHERE id=?",
                     [$adminId, $note ?: null, $id]
                 );
                 DB::commit();
+                notify_referral_commissions($commissionsPaid, (int) $invoice['user_id']);
 
                 create_notification($invoice['user_id'], 'investment', 'Investment Confirmed',
                     'Your investment of ' . fmt_currency((float)$invoice['amount']) . ' is now active. Ref: ' . $ref);
@@ -1222,7 +1191,7 @@ class AdminController {
             // Payments — misc
             'deposit_timeout','min_deposit','min_withdrawal','wire_min',
             // Referrals
-            'referral_commission',
+            'referral_commission', 'referral_levels', 'referral_rate_l2', 'referral_rate_l3', 'referral_rate_l4', 'referral_rate_l5',
             // SMTP
             'smtp_host','smtp_port','smtp_user','smtp_pass','smtp_secure','smtp_from_name',
             'admin_notification_email',
@@ -1263,7 +1232,9 @@ class AdminController {
             'withdraw_crypto' => 'payments', 'withdraw_paypal' => 'payments', 'withdraw_wire' => 'payments',
             'withdraw_zelle' => 'payments', 'withdraw_cashapp' => 'payments',
             'deposit_timeout' => 'payments', 'min_deposit' => 'payments', 'min_withdrawal' => 'payments', 'wire_min' => 'payments',
-            'referral_commission' => 'referrals',
+            'referral_commission' => 'referrals', 'referral_levels' => 'referrals',
+            'referral_rate_l2' => 'referrals', 'referral_rate_l3' => 'referrals',
+            'referral_rate_l4' => 'referrals', 'referral_rate_l5' => 'referrals',
             'smtp_host' => 'email', 'smtp_port' => 'email', 'smtp_user' => 'email',
             'smtp_pass' => 'email', 'smtp_secure' => 'email', 'smtp_from_name' => 'email',
             'admin_notification_email' => 'email',
@@ -1296,6 +1267,18 @@ class AdminController {
                 $cbGroup = $keyGroups[$key] ?? 'features';
                 DB::query("INSERT INTO platform_settings (setting_key, setting_value, setting_group) VALUES (?,?,?) ON DUPLICATE KEY UPDATE setting_value='0', updated_at=NOW()", [$key, '0', $cbGroup]);
             }
+        }
+
+        // Keep referral settings inside sane limits whatever was submitted
+        foreach (['referral_commission', 'referral_rate_l2', 'referral_rate_l3', 'referral_rate_l4', 'referral_rate_l5'] as $rk) {
+            if (isset($_POST[$rk])) {
+                $clamped = (string) max(0, min(100, round((float) $_POST[$rk], 2)));
+                DB::query("UPDATE platform_settings SET setting_value=? WHERE setting_key=?", [$clamped, $rk]);
+            }
+        }
+        if (isset($_POST['referral_levels'])) {
+            $lv = (string) max(1, min(referral_max_levels(), (int) $_POST['referral_levels']));
+            DB::query("UPDATE platform_settings SET setting_value=? WHERE setting_key='referral_levels'", [$lv]);
         }
 
         // Logo upload

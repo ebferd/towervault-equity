@@ -9,7 +9,7 @@ $partnerRate = $isPartner ? rtrim(rtrim(number_format((float)($user['agent_commi
 $commRate    = $isPartner ? $partnerRate : $stdRate;
 ?>
 <style>
-.ref-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:.65rem;margin-bottom:1rem}
+.ref-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:.65rem;margin-bottom:1rem}
 @media(max-width:420px){.ref-stats{grid-template-columns:1fr 1fr}}
 .ref-stat{background:var(--mist-50);border:1px solid var(--mist-100);border-radius:12px;padding:1rem 1.1rem;text-align:center}
 .ref-stat-val{font-size:1.3rem;font-weight:700;color:var(--mist-900)}
@@ -103,6 +103,12 @@ $commRate    = $isPartner ? $partnerRate : $stdRate;
     <div class="ref-stat-val"><?= (int)$stats['total'] ?></div>
     <div class="ref-stat-lbl">Total referred</div>
   </div>
+  <?php if (($levelCount ?? 1) > 1): ?>
+  <div class="ref-stat">
+    <div class="ref-stat-val"><?= (int)$stats['network'] ?></div>
+    <div class="ref-stat-lbl">In your network</div>
+  </div>
+  <?php endif; ?>
   <div class="ref-stat">
     <div class="ref-stat-val"><?= (int)$stats['invested'] ?></div>
     <div class="ref-stat-lbl">Invested</div>
@@ -169,6 +175,14 @@ $commRate    = $isPartner ? $partnerRate : $stdRate;
         <div class="how-sub">Commission is automatically credited to your wallet balance</div>
       </div>
     </div>
+    <?php if (!empty($levelRates)): ?>
+    <div style="margin-top:.85rem;padding:.8rem 1rem;background:var(--mist-50);border:1px solid var(--mist-100);border-radius:10px;font-size:12.5px;color:var(--mist-600);line-height:1.6">
+      <b style="color:var(--mist-900)">Network commissions.</b>
+      When someone your referrals bring in invests, you earn too:
+      <?php $parts = []; foreach ($levelRates as $lv => $rt) $parts[] = 'level ' . $lv . ' <b>' . rtrim(rtrim(number_format((float)$rt, 2), '0'), '.') . '%</b>'; echo implode(', ', $parts); ?>.
+      Level 1 is the people you refer directly.
+    </div>
+    <?php endif; ?>
   </div>
 </div>
 
@@ -188,12 +202,16 @@ $commRate    = $isPartner ? $partnerRate : $stdRate;
         <p style="font-size:13.5px;color:var(--mist-400)">No referrals yet. Share your link to get started.</p>
       </div>
     <?php else: ?>
-      <?php foreach ($referrals as $r): ?>
+      <?php foreach ($referrals as $r):
+        $lvl = (int)($r['level'] ?? 1);
+        // People further down the network are shown by first name + initial only, with no email
+        $shownName = $lvl > 1 ? trim($r['referred_first'] . ' ' . mb_substr((string)$r['referred_last'], 0, 1) . '.') : $r['referred_name'];
+      ?>
       <div class="ref-row">
-        <div class="ref-av"><?= strtoupper(substr($r['referred_name'],0,1)) ?></div>
+        <div class="ref-av"><?= strtoupper(substr($shownName,0,1)) ?></div>
         <div style="flex:1;min-width:0">
-          <div class="ref-name"><?= htmlspecialchars($r['referred_name']) ?></div>
-          <div class="ref-date"><?= htmlspecialchars($r['referred_email']) ?> &middot; Joined <?= fmt_date($r['joined']) ?></div>
+          <div class="ref-name"><?= htmlspecialchars($shownName) ?><?php if ($lvl > 1): ?> <span class="badge pending" style="margin-left:.35rem;font-size:10px">Level <?= $lvl ?></span><?php endif; ?></div>
+          <div class="ref-date"><?= $lvl > 1 ? '' : htmlspecialchars($r['referred_email']) . ' &middot; ' ?>Joined <?= fmt_date($r['joined']) ?></div>
         </div>
         <span class="badge <?= $r['status']==='registered' ? 'pending' : 'active' ?>">
           <?= $r['status']==='registered' ? 'Registered' : 'Invested' ?>

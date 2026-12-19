@@ -102,7 +102,27 @@
       <div class="section">
         <div class="section-head"><span class="section-title">Referral Settings</span></div>
         <div class="section-body">
-          <div class="fg"><label class="fl">Commission Rate (%)</label><input class="fi" type="number" name="referral_commission" value="<?= htmlspecialchars($referrals['referral_commission']??'5') ?>" min="0" max="100" step="0.1"/><div style="font-size:11px;color:var(--text3);margin-top:4px">Percentage of the referred investor's first investment.</div></div>
+          <div class="fg"><label class="fl">Commission Rate (%)</label><input class="fi" type="number" name="referral_commission" value="<?= htmlspecialchars($referrals['referral_commission']??'5') ?>" min="0" max="100" step="0.1"/><div style="font-size:11px;color:var(--text3);margin-top:4px">Level 1 — what the person who directly referred the investor earns on each investment (Partners can have their own rate).</div></div>
+
+          <?php $refLv = max(1, min(5, (int)($referrals['referral_levels'] ?? 1))); ?>
+          <div class="fg">
+            <label class="fl">Referral levels</label>
+            <select class="fsel" name="referral_levels" id="ref-levels">
+              <?php foreach ([1 => '1 — direct referrals only (default)', 2 => '2 levels', 3 => '3 levels', 4 => '4 levels', 5 => '5 levels'] as $n => $lbl): ?>
+                <option value="<?= $n ?>" <?= $refLv === $n ? 'selected' : '' ?>><?= $lbl ?></option>
+              <?php endforeach; ?>
+            </select>
+            <div style="font-size:11px;color:var(--text3);margin-top:4px">With more than one level, people above the direct referrer also earn when an investor in their network invests. Off by default.</div>
+          </div>
+          <div id="ref-level-rates" style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem">
+            <?php foreach ([2 => '2', 3 => '1', 4 => '0.5', 5 => '0.5'] as $n => $def): ?>
+              <div class="fg ref-lv" data-level="<?= $n ?>" style="margin-bottom:.5rem">
+                <label class="fl">Level <?= $n ?> rate (%)</label>
+                <input class="fi" type="number" name="referral_rate_l<?= $n ?>" value="<?= htmlspecialchars($referrals['referral_rate_l'.$n] ?? $def) ?>" min="0" max="100" step="0.1"/>
+              </div>
+            <?php endforeach; ?>
+          </div>
+          <div style="font-size:11px;color:var(--text3);margin-top:-2px">Rates are a percentage of each investment and are paid by the platform; nothing is taken from the investor's funds. Only the levels you enable are used.</div>
         </div>
       </div>
     </div>
@@ -355,6 +375,18 @@ _smartsupp.key = 'YOUR_KEY_HERE';
 </form>
 
 <script>
+// ── Referral levels: only show the rate boxes for enabled levels ──
+(function(){
+  const sel = document.getElementById('ref-levels');
+  if (!sel) return;
+  function sync(){
+    const n = parseInt(sel.value, 10) || 1;
+    document.querySelectorAll('.ref-lv').forEach(el => { el.style.display = parseInt(el.dataset.level, 10) <= n ? '' : 'none'; });
+    document.getElementById('ref-level-rates').style.display = n > 1 ? 'grid' : 'none';
+  }
+  sel.addEventListener('change', sync); sync();
+})();
+
 // ── Collapsible sections ──────────────────────────────────────
 (function(){
   const sections = document.querySelectorAll('#settings-form .section');
